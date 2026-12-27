@@ -16,13 +16,13 @@ public class AuthikaAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean
     KeyCache authikaKeyCache(AuthikaProperties properties) {
-        return new KeyCache(properties.issuer());
+        return new KeyCache(AuthikaProperties.issuer(properties.realm()));
     }
 
     @Bean
     @ConditionalOnMissingBean
     LoginFactory authikaLoginFactory(AuthikaProperties properties, KeyCache keys) {
-        return new LoginFactory(properties, keys);
+        return new LoginFactory(properties.realm(), keys);
     }
 
     /** Fails startup for a malformed credential or one of another realm. */

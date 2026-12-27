@@ -35,6 +35,15 @@ final class SpringChecks {
         }
     }
 
+    @SpringBootConfiguration
+    @EnableAutoConfiguration
+    static class CustomLogins {
+        @Bean
+        LoginFactory westLogins() {
+            return new LoginFactory("west", new KeyCache("http://127.0.0.1:8081/west"));
+        }
+    }
+
     private static final String SECRET = "s".repeat(43);
     private static final String RECORD =
         "{\"label\":\"demo\",\"enabled\":true,\"version\":\"00000000-0000-4000-8000-000000000001\"}";
@@ -170,6 +179,12 @@ final class SpringChecks {
         }
         try (var context = start(CustomKeys.class, "authika.realm=east")) {
             check(context.getBean(KeyCache.class) == CustomKeys.KEYS, "application beans win");
+        }
+        try (var context = start(CustomLogins.class, "authika.realm=east")) {
+            check(context.getBeansOfType(LoginFactory.class).keySet().equals(Set.of("westLogins")), "custom logins win");
+            var westToken = token(old, "west", "west-web", "nonce", 0);
+            subject = "east-alice";
+            check(attempt(context.getBean(LoginFactory.class), westToken).equals("east-alice"), "custom realm");
         }
         boolean refused = false;
         try (var context = start(CustomKeys.class, "authika.realm=west")) {

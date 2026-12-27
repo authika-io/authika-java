@@ -3,15 +3,16 @@ package io.authika.spring;
 import io.authika.KeyCache;
 import io.authika.Login;
 
-/** Starts logins for the configured realm. Safe for use as a singleton, unlike the logins. */
+/** Starts logins for one realm. Safe for use as a singleton, unlike the logins. */
 public final class LoginFactory {
     private final String issuer;
     private final String audience;
     private final KeyCache keys;
 
-    LoginFactory(AuthikaProperties properties, KeyCache keys) {
-        issuer = properties.issuer();
-        audience = properties.realm() + "-web";
+    /** The cache must belong to the same realm. */
+    public LoginFactory(String realm, KeyCache keys) {
+        issuer = AuthikaProperties.issuer(realm);
+        audience = realm + "-web";
         this.keys = keys;
     }
 
