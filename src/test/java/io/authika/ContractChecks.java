@@ -82,5 +82,7 @@ public final class ContractChecks {
             pool.shutdownNow();
         }
         System.out.println("Java login contract checks passed");
+        CacheChecks.run();
+        AdminChecks.run();
     }
 }
