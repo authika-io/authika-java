@@ -2,7 +2,7 @@
 
 This Java 17+ library verifies one synthetic sign-in against the
 [Authika loopback issuer](https://github.com/authika-io/authika/blob/main/docs/oidc-demo.md).
-It uses Nimbus JOSE + JWT and requires no Spring runtime. Anyone with local
+It uses Nimbus JOSE + JWT. Spring Boot is optional. Anyone with local
 access can obtain a demo identity. Use isolated synthetic environments only.
 
 ## Install locally
@@ -19,7 +19,7 @@ repository. Add the following dependency to your application's POM.
 </dependency>
 ```
 
-## Use with Java or Spring Boot
+## Use with Java
 
 ```java
 import io.authika.KeyCache;
@@ -43,7 +43,6 @@ a singleton Login bean. Handle Login.Rejected as a failed login and
 Login.Unavailable as an upstream failure. Restart authorization after either
 failure. Verification performs blocking I/O, so use a worker thread with
 WebFlux. Keep issuer and subject together when identifying users.
-This is a usage pattern for Spring Boot, without auto-configuration.
 
 Only east/east-web and west/west-web on 127.0.0.1 port 8081 are supported.
 Generate a fresh unpredictable nonce per transaction.
@@ -66,6 +65,33 @@ Never log tokens, keys, nonces or callback bodies. The caller owns code
 exchange, durable replay protection across replicas and session management.
 Production issuers and a Spring Security filter are outside
 this demo. Require human security review before expanding its scope.
+
+## Spring Boot auto-configuration
+
+The library configures itself in a Spring Boot application when a realm is set.
+Nothing is registered without it. CI covers Spring Boot 4.2.
+
+```properties
+authika.realm=east
+# Optional: enables the Admin bean. Never commit the credential.
+authika.admin-credential=${AUTHIKA_ADMIN_CREDENTIAL}
+```
+
+```java
+// Inject io.authika.spring.LoginFactory. Then, at authorization start:
+Login pending = logins.begin(expectedNonce);
+
+// In the callback, after checking state and exchanging the code with PKCE:
+String subject = pending.verify(idToken, accessToken);
+```
+
+- Keep each `Login` in your server-side store with its pending transaction.
+  It accepts one attempt, also under concurrent callbacks, and it cannot be
+  serialized into a distributed session.
+- `KeyCache` is one bean per application, so all logins share lookups. Your
+  own `KeyCache`, `LoginFactory` or `Admin` bean replaces the default.
+- An unknown realm, a malformed credential or a credential of another realm
+  stops startup. The error does not repeat the credential.
 
 ## Admin client
 
@@ -100,7 +126,9 @@ and regenerate it instead of editing that file.
 
 Run `mvn test` for generated-key tests covering rollover and retirement,
 wrong audience, issuer and nonce, invalid time windows, tampering, malformed
-input, UserInfo mismatch, simulated outage and concurrent replay.
+input, UserInfo mismatch, simulated outage and concurrent replay. The checks
+also start Spring Boot applications against fixture servers on loopback ports
+8081 and 8082, which must be free.
 The test-only io.authika.LiveAdmin exercises a running administration example.
 The io.authika.Live adapter accepts one synthetic SDK harness JSON
 object on stdin. After `mvn test` on Linux or macOS run it with the following

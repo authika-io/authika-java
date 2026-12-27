@@ -84,5 +84,6 @@ public final class ContractChecks {
         System.out.println("Java login contract checks passed");
         CacheChecks.run();
         AdminChecks.run();
+        SpringChecks.run();
     }
 }
