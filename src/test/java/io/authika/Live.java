@@ -10,7 +10,7 @@ public final class Live {
             var data = JSONObjectUtils.parse(new String(System.in.readNBytes(32768), StandardCharsets.UTF_8));
             var issuer = (String) data.get("issuer");
             var login = new Login(issuer, (String) data.get("audience"), (String) data.get("nonce"),
-                JSONObjectUtils.toJSONString(JSONObjectUtils.getJSONObject(data, "jwks")));
+                new KeyCache(issuer));
             var id = (String) data.get("id_token");
             var access = (String) data.get("access_token");
             var expected = issuer.substring(issuer.lastIndexOf('/') + 1) + "-alice";
