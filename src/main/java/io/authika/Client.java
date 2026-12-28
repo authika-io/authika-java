@@ -146,10 +146,11 @@ public final class Client {
             long now = Instant.now().getEpochSecond();
             long issued = (Long) claims.get("iat");
             long expires = (Long) claims.get("exp");
+            long starts = claims.containsKey("nbf") ? (Long) claims.get("nbf") : 0;
             if (!issuer.equals(claims.get("iss")) || !nonce.equals(claims.get("nonce"))
                     || !(audience.equals(claims.get("aud")) || List.of(audience).equals(claims.get("aud")))
                     || !(claims.get("sub") instanceof String subject) || !text(subject)
-                    || issued > now + CLOCK_SKEW || expires <= now || expires <= issued
+                    || starts > now + CLOCK_SKEW || issued > now + CLOCK_SKEW || expires <= now || expires <= issued
                     || expires - MAX_LIFETIME > issued) throw new Login.Rejected();
             return new Identity(issuer, subject);
         } catch (IOException outage) {
