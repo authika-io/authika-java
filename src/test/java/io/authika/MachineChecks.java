@@ -88,7 +88,9 @@ final class MachineChecks {
         } finally {
             pool.shutdownNow();
         }
-        equal(issuer.forms, List.of("grant_type=client_credentials&scope=demo.read"));
+        equal(issuer.forms.size(), 1);
+        // The order of the fields is not fixed.
+        equal(Set.of(issuer.forms.get(0).split("&")), Set.of("grant_type=client_credentials", "scope=demo.read"));
         equal(issuer.authorization, "Basic " + Base64.getEncoder().encodeToString(("service:" + SECRET).getBytes()));
         issuer.now.addAndGet(89 * SECOND);
         equal(tokens.get(), "token1");
