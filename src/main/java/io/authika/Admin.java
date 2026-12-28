@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.*;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
@@ -38,17 +39,26 @@ public final class Admin {
         }
     }
 
+    /** A failure while iterating over {@link Records#all}. The cause is the actual failure. */
+    public static final class UncheckedFailure extends RuntimeException {
+        private UncheckedFailure(Failure cause) {
+            super(cause);
+        }
+
+        public String code() {
+            return ((Failure) getCause()).code();
+        }
+    }
+
     /** The state of a user or client. The version guards the next change. */
     public record Entry(String id, String label, boolean enabled, String version) {}
 
     /** Records in ID order. The next cursor is null on the last page. */
     public record Page(List<Entry> items, String next) {}
 
-    record Reply(int status, String body) {}
-
     @FunctionalInterface
     interface Transport {
-        Reply send(String form) throws IOException;
+        Http.Reply send(String form) throws IOException;
     }
 
     private final String realm;
@@ -58,7 +68,15 @@ public final class Admin {
 
     /** Accept a realm credential. Least privilege excludes the platform operator. */
     public Admin(String realm, String credential) throws Failure {
-        this(realm, credential, Admin::request, 100);
+        this(realm, credential, Duration.ofSeconds(3), Duration.ofMillis(100));
+    }
+
+    /**
+     * Set the limit for a whole request, at most ten seconds, and the wait before the second
+     * attempt of a read, at most one second. It doubles before the third.
+     */
+    public Admin(String realm, String credential, Duration timeout, Duration retryDelay) throws Failure {
+        this(realm, credential, transport(timeout), millis(retryDelay));
     }
 
     Admin(String realm, String credential, Transport transport, long backoffMillis) throws Failure {
@@ -135,6 +153,49 @@ public final class Admin {
             return new Page(List.copyOf(items), (String) next);
         }
 
+        /** Return up to 100 records with an ID after the cursor. A null cursor starts over. */
+        public Page list(String cursor) throws Failure {
+            return list(AdminContract.MAX_PAGE, cursor);
+        }
+
+        /**
+         * Iterate over every record. Pages of 100 are loaded only when needed, so stopping early
+         * saves requests. A failed page throws {@link UncheckedFailure}.
+         */
+        public Iterable<Entry> all() {
+            return () -> new Iterator<>() {
+                private Iterator<Entry> page = Collections.emptyIterator();
+                private String cursor;
+                private boolean complete;
+
+                @Override
+                public boolean hasNext() {
+                    while (!page.hasNext() && !complete) {
+                        try {
+                            var next = list(cursor);
+                            page = next.items().iterator();
+                            cursor = next.next();
+                            complete = cursor == null;
+                        } catch (Failure failure) {
+                            throw new UncheckedFailure(failure);
+                        }
+                    }
+                    return page.hasNext();
+                }
+
+                @Override
+                public Entry next() {
+                    if (!hasNext()) throw new NoSuchElementException();
+                    return page.next();
+                }
+            };
+        }
+
+        /** Visit every record, one page of 100 at a time. */
+        public void each(Consumer<Entry> visit) throws Failure {
+            each(AdminContract.MAX_PAGE, visit);
+        }
+
         /** Visit every record, one page at a time. */
         public void each(int limit, Consumer<Entry> visit) throws Failure {
             String cursor = null;
@@ -199,10 +260,8 @@ public final class Admin {
             String code;
             try {
                 var reply = transport.send(encoded.toString());
-                if (reply.status() == 200) return reply.body();
+                if (reply.status() == 200 && reply.body() != null) return reply.body();
                 code = AdminContract.ERRORS.getOrDefault(reply.status(), "invalid_response");
-            } catch (Http.TooLarge invalid) {
-                code = "invalid_response";
             } catch (IOException outage) {
                 code = "unavailable";
             }
@@ -216,8 +275,15 @@ public final class Admin {
         }
     }
 
-    private static Reply request(String form) throws IOException {
-        var reply = Http.send(URI.create(AdminContract.ENDPOINT), null, form, 65536);
-        return new Reply(reply.status(), reply.body());
+    private static Transport transport(Duration timeout) {
+        var limit = Http.timeout(timeout);
+        return form -> Http.send(URI.create(AdminContract.ENDPOINT), null, form, 65536, limit);
+    }
+
+    private static long millis(Duration delay) {
+        if (delay == null || delay.isNegative() || delay.compareTo(Duration.ofSeconds(1)) > 0) {
+            throw new IllegalArgumentException("Invalid retry delay");
+        }
+        return delay.toMillis();
     }
 }
