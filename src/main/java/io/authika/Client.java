@@ -11,6 +11,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
 
@@ -33,7 +34,7 @@ public final class Client {
 
     @FunctionalInterface
     interface Transport {
-        Http.Reply get(URI endpoint, String bearer) throws IOException;
+        Http.Reply send(URI endpoint, String authorization, String form) throws IOException;
     }
 
     private final String issuer;
@@ -85,17 +86,18 @@ public final class Client {
         if (issuer == null || audience == null || !audience.equals(DEMO.get(issuer))) {
             throw new IllegalArgumentException("Invalid issuer");
         }
-        var endpoints = new KeyCache.Endpoints(URI.create(issuer + "/keys"), URI.create(issuer + "/userinfo"));
+        var endpoints = new KeyCache.Endpoints(URI.create(issuer + "/keys"), URI.create(issuer + "/userinfo"),
+            URI.create(issuer + "/authorize"), URI.create(issuer + "/token"), URI.create(issuer + "/revoke"), null);
         return new Client(issuer, audience, pinned, endpoints, transport, clock);
     }
 
     private static Transport transport(Duration timeout) {
         var limit = Http.timeout(timeout);
-        return (endpoint, bearer) -> Http.send(endpoint, bearer, null, MAX_ANSWER, limit);
+        return (endpoint, authorization, form) -> Http.send(endpoint, authorization, form, MAX_ANSWER, limit);
     }
 
     private String lookup(URI endpoint) throws IOException {
-        var reply = transport.get(endpoint, null);
+        var reply = transport.send(endpoint, null, null);
         if (reply.status() != 200) throw new IOException("Issuer unavailable");
         return reply.body();
     }
@@ -106,25 +108,70 @@ public final class Client {
         return new Login(this, nonce);
     }
 
+    /** Handle whole sign-ins of a public client. The redirect URI must equal the registered one. */
+    public SignIn signIn(String redirectUri) {
+        return signIn(redirectUri, null, "openid", new MemoryStore());
+    }
+
+    /** Like {@link #signIn(String)}. The client secret is null for a public client. */
+    public SignIn signIn(String redirectUri, String clientSecret, String scope, TransactionStore store) {
+        return new SignIn(this, redirectUri, clientSecret, scope, store);
+    }
+
     /** Check that an access token still belongs to a live session. */
     public Identity userInfo(String accessToken) throws Login.Rejected, Login.Unavailable {
         if (accessToken == null || !accessToken.matches("[A-Za-z0-9_-]{1,256}")) throw new Login.Rejected();
         Http.Reply reply;
         try {
-            reply = transport.get(cache.locate().userInfo(), accessToken);
+            reply = transport.send(cache.locate().userInfo(), "Bearer " + accessToken, null);
         } catch (IOException outage) {
             throw new Login.Unavailable();
         }
         if (reply.status() == 401 || reply.status() == 403) throw new Login.Rejected();
         if (reply.status() != 200) throw new Login.Unavailable();
-        try {
-            if (JSONObjectUtils.parse(reply.body()).get("sub") instanceof String subject && text(subject)) {
-                return new Identity(issuer, subject);
-            }
-        } catch (Exception invalid) {
-            // Reported below.
+        if (object(reply.body()).get("sub") instanceof String subject && text(subject)) {
+            return new Identity(issuer, subject);
         }
         throw new Login.Rejected();
+    }
+
+    static Map<String, Object> object(String body) throws Login.Rejected {
+        try {
+            return JSONObjectUtils.parse(body);
+        } catch (Exception invalid) {
+            throw new Login.Rejected();
+        }
+    }
+
+    String issuer() {
+        return issuer;
+    }
+
+    String audience() {
+        return audience;
+    }
+
+    URI endpoint(Function<KeyCache.Endpoints, URI> choice) throws Login.Unavailable {
+        try {
+            var found = choice.apply(cache.locate());
+            if (found != null) return found;
+        } catch (IOException outage) {
+            // Reported below.
+        }
+        throw new Login.Unavailable();
+    }
+
+    /** Send a form once. HTTP 400 and 401 mean that the issuer refused it. */
+    String post(URI endpoint, String authorization, String form) throws Login.Rejected, Login.Unavailable {
+        Http.Reply reply;
+        try {
+            reply = transport.send(endpoint, authorization, form);
+        } catch (IOException outage) {
+            throw new Login.Unavailable();
+        }
+        if (reply.status() == 400 || reply.status() == 401) throw new Login.Rejected();
+        if (reply.status() != 200) throw new Login.Unavailable();
+        return reply.body();
     }
 
     /** Check everything except the session. */

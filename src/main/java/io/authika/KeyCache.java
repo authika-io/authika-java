@@ -20,7 +20,8 @@ final class KeyCache {
     private static final int MAX_KEYS = 3;
     private static final Set<String> PRIVATE = Set.of("d", "p", "q", "dp", "dq", "qi", "oth");
 
-    record Endpoints(URI keys, URI userInfo) {}
+    /** The endpoints for whole sign-ins are null when the issuer names none below itself. */
+    record Endpoints(URI keys, URI userInfo, URI authorization, URI token, URI revocation, URI endSession) {}
 
     /** Returns the body of a 200 answer, or null when it is too large. Everything else throws. */
     @FunctionalInterface
@@ -83,7 +84,10 @@ final class KeyCache {
         try {
             var document = JSONObjectUtils.parse(answer);
             if (issuer.equals(document.get("issuer"))) {
-                endpoints = new Endpoints(below(document.get("jwks_uri")), below(document.get("userinfo_endpoint")));
+                endpoints = new Endpoints(required(document.get("jwks_uri")),
+                    required(document.get("userinfo_endpoint")), below(document.get("authorization_endpoint")),
+                    below(document.get("token_endpoint")), below(document.get("revocation_endpoint")),
+                    below(document.get("end_session_endpoint")));
                 return endpoints;
             }
         } catch (Exception invalid) {
@@ -95,9 +99,15 @@ final class KeyCache {
     private URI below(Object url) {
         if (!(url instanceof String text) || !text.startsWith(issuer)
                 || !text.substring(issuer.length()).matches("(/[A-Za-z0-9_-]+)+")) {
-            throw new IllegalArgumentException();
+            return null;
         }
         return URI.create(text);
+    }
+
+    private URI required(Object url) {
+        var found = below(url);
+        if (found == null) throw new IllegalArgumentException();
+        return found;
     }
 
     /** Accept up to three keys, as published during a rotation, and reject the whole set otherwise. */
