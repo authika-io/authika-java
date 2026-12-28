@@ -9,12 +9,11 @@ public final class Live {
         try {
             var data = JSONObjectUtils.parse(new String(System.in.readNBytes(32768), StandardCharsets.UTF_8));
             var issuer = (String) data.get("issuer");
-            var login = new Login(issuer, (String) data.get("audience"), (String) data.get("nonce"),
-                new KeyCache(issuer));
+            var login = Client.demo(issuer, (String) data.get("audience")).login((String) data.get("nonce"));
             var id = (String) data.get("id_token");
             var access = (String) data.get("access_token");
             var expected = issuer.substring(issuer.lastIndexOf('/') + 1) + "-alice";
-            if (!expected.equals(login.verify(id, access))) throw new IllegalStateException();
+            if (!new Identity(issuer, expected).equals(login.verify(id, access))) throw new IllegalStateException();
             try {
                 login.verify(id, access);
                 throw new IllegalStateException();

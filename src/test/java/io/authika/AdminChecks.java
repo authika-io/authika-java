@@ -3,6 +3,7 @@ package io.authika;
 import java.io.IOException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.Callable;
 
@@ -24,7 +25,7 @@ final class AdminChecks {
         admin = new Admin("east", CREDENTIAL, this::send, 0);
     }
 
-    private Admin.Reply send(String form) throws IOException {
+    private Http.Reply send(String form) throws IOException {
         var fields = new TreeMap<String, String>();
         for (var pair : form.split("&")) {
             var parts = pair.split("=", 2);
@@ -35,7 +36,7 @@ final class AdminChecks {
         forms.add(fields);
         var reply = replies.size() > 1 ? replies.pop() : replies.peek();
         if (reply instanceof IOException failure) throw failure;
-        return reply instanceof Integer status ? new Admin.Reply(status, SECRET) : new Admin.Reply(200, (String) reply);
+        return reply instanceof Integer status ? new Http.Reply(status, SECRET) : new Http.Reply(200, (String) reply);
     }
 
     private static void equal(Object actual, Object expected) {
@@ -92,6 +93,39 @@ final class AdminChecks {
             fails("invalid_response", () -> new AdminChecks(invalid).admin.users().list(2, null));
         }
         fails("invalid_response", () -> new AdminChecks(page("\"a\"", "a")).admin.users().list(2, "a"));
+
+        var lazy = new AdminChecks(page("\"b\"", "a", "b"), page("null", "c"));
+        for (var entry : lazy.admin.users().all()) {
+            equal(entry.id(), "a");
+            break;
+        }
+        equal(lazy.forms.size(), 1);
+        equal(lazy.forms.get(0).get("limit"), "100");
+        var iterated = new AdminChecks(page("\"b\"", "a", "b"), page("null", "c"), page("null"));
+        ids.clear();
+        iterated.admin.users().all().forEach(entry -> ids.add(entry.id()));
+        equal(ids, List.of("a", "b", "c"));
+        iterated.admin.users().each(entry -> { throw new AssertionError(); });
+        equal(iterated.admin.users().list(null).items(), List.of());
+        var broken = new AdminChecks(page("\"a\"", "a"), 403).admin.users().all().iterator();
+        equal(broken.next().id(), "a");
+        try {
+            broken.hasNext();
+            throw new AssertionError("Expected a failure");
+        } catch (Admin.UncheckedFailure failure) {
+            equal(failure.code(), "denied");
+            if (failure.toString().contains(SECRET)) throw new AssertionError();
+        }
+        for (var limits : new Duration[][] {{Duration.ZERO, Duration.ZERO}, {Duration.ofSeconds(11), Duration.ZERO},
+                {null, Duration.ZERO}, {Duration.ofSeconds(1), null}, {Duration.ofSeconds(1), Duration.ofMillis(-1)},
+                {Duration.ofSeconds(1), Duration.ofMillis(1001)}}) {
+            try {
+                new Admin("east", CREDENTIAL, limits[0], limits[1]);
+            } catch (IllegalArgumentException expected) {
+                continue;
+            }
+            throw new AssertionError("Unexpected acceptance");
+        }
 
         for (var entry : AdminContract.ERRORS.entrySet()) {
             if (entry.getValue().equals("unavailable")) continue;

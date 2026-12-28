@@ -1,35 +1,50 @@
 package io.authika.spring;
 
 import io.authika.Admin;
-import io.authika.KeyCache;
+import io.authika.Client;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.AnyNestedCondition;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Conditional;
 
-/** Active when authika.realm is set. Beans defined by the application take precedence. */
+/**
+ * Active when authika.issuer or authika.realm is set. Beans defined by the application take
+ * precedence. Invalid settings stop startup.
+ */
 @AutoConfiguration
-@ConditionalOnProperty("authika.realm")
+@Conditional(AuthikaAutoConfiguration.Configured.class)
 @EnableConfigurationProperties(AuthikaProperties.class)
 public class AuthikaAutoConfiguration {
-    @Bean
-    @ConditionalOnMissingBean
-    KeyCache authikaKeyCache(AuthikaProperties properties) {
-        return new KeyCache(AuthikaProperties.issuer(properties.realm()));
+    static final class Configured extends AnyNestedCondition {
+        Configured() {
+            super(ConfigurationPhase.PARSE_CONFIGURATION);
+        }
+
+        @ConditionalOnProperty("authika.issuer")
+        static class Issuer {}
+
+        @ConditionalOnProperty("authika.realm")
+        static class Realm {}
     }
 
     @Bean
     @ConditionalOnMissingBean
-    LoginFactory authikaLoginFactory(AuthikaProperties properties, KeyCache keys) {
-        return new LoginFactory(properties.realm(), keys);
+    Client authikaClient(AuthikaProperties properties) {
+        if (properties.realm() == null) {
+            return new Client(properties.issuer(), properties.audience(), properties.timeout());
+        }
+        return Client.demo("http://127.0.0.1:8081/" + properties.realm(), properties.realm() + "-web",
+            properties.timeout());
     }
 
-    /** Fails startup for a malformed credential or one of another realm. */
     @Bean
     @ConditionalOnMissingBean
     @ConditionalOnProperty("authika.admin-credential")
     Admin authikaAdmin(AuthikaProperties properties) throws Admin.Failure {
-        return new Admin(properties.realm(), properties.adminCredential());
+        return new Admin(properties.realm(), properties.adminCredential(), properties.timeout(),
+            properties.retryDelay());
     }
 }

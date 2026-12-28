@@ -4,7 +4,6 @@ import com.nimbusds.jose.jwk.*;
 import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-import io.authika.spring.LoginFactory;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
@@ -26,21 +25,12 @@ final class SpringChecks {
 
     @SpringBootConfiguration
     @EnableAutoConfiguration
-    static class CustomKeys {
-        static final KeyCache KEYS = new KeyCache("http://127.0.0.1:8081/east");
+    static class CustomClient {
+        static final Client WEST = Client.demo("http://127.0.0.1:8081/west", "west-web");
 
         @Bean
-        KeyCache keys() {
-            return KEYS;
-        }
-    }
-
-    @SpringBootConfiguration
-    @EnableAutoConfiguration
-    static class CustomLogins {
-        @Bean
-        LoginFactory westLogins() {
-            return new LoginFactory("west", new KeyCache("http://127.0.0.1:8081/west"));
+        Client west() {
+            return WEST;
         }
     }
 
@@ -51,6 +41,7 @@ final class SpringChecks {
     private static final AtomicInteger lookups = new AtomicInteger();
     private static final List<String> forms = new CopyOnWriteArrayList<>();
     private static volatile String keys;
+    private static volatile boolean slow;
     private static volatile String subject = "east-alice";
     private static volatile int adminStatus = 200;
 
@@ -69,6 +60,13 @@ final class SpringChecks {
 
     private static void keyAnswer(HttpExchange exchange) throws IOException {
         lookups.incrementAndGet();
+        if (slow) {
+            try {
+                Thread.sleep(1500);
+            } catch (InterruptedException stopped) {
+                return;
+            }
+        }
         var current = keys;
         reply(exchange, current == null ? 503 : 200, current == null ? "" : current);
     }
@@ -90,13 +88,13 @@ final class SpringChecks {
         return ContractChecks.token(key, "http://127.0.0.1:8081/" + realm, audience, nonce, offset);
     }
 
-    private static String attempt(LoginFactory logins, String token) {
-        return attempt(logins.begin("nonce"), token);
+    private static String attempt(Client client, String token) {
+        return attempt(client.login("nonce"), token);
     }
 
     private static String attempt(Login login, String token) {
         try {
-            return login.verify(token, "access");
+            return login.verify(token, "access").subject();
         } catch (Login.Rejected denied) {
             return "rejected";
         } catch (Login.Unavailable outage) {
@@ -113,7 +111,12 @@ final class SpringChecks {
         var admin = HttpServer.create(new InetSocketAddress("127.0.0.1", 8082), 0);
         var pool = Executors.newCachedThreadPool();
         issuer.setExecutor(pool);
-        for (var realm : List.of("east", "west")) {
+        issuer.createContext("/realms/demo/.well-known/openid-configuration", exchange -> {
+            var base = "http://127.0.0.1:8081/realms/demo";
+            reply(exchange, 200, "{\"issuer\":\"" + base + "\",\"jwks_uri\":\"" + base
+                + "/keys\",\"userinfo_endpoint\":\"" + base + "/userinfo\"}");
+        });
+        for (var realm : List.of("east", "west", "realms/demo")) {
             issuer.createContext("/" + realm + "/keys", SpringChecks::keyAnswer);
             issuer.createContext("/" + realm + "/userinfo", SpringChecks::userInfo);
         }
@@ -139,60 +142,65 @@ final class SpringChecks {
         String nextToken = token(next, "east", "east-web", "nonce", 0);
         keys = set(old);
         try (var context = start(Application.class, "authika.realm=east")) {
-            var logins = context.getBean(LoginFactory.class);
+            var client = context.getBean(Client.class);
             check(context.getBeansOfType(Admin.class).isEmpty(), "no admin client by default");
 
-            var once = logins.begin("nonce");
+            var once = client.login("nonce");
             var results = pool.invokeAll(Collections.nCopies(8, () -> attempt(once, oldToken)));
             int accepted = 0;
             for (var result : results) if (result.get().equals("east-alice")) accepted++;
             check(accepted == 1, "concurrent replay");
-            for (var result : pool.invokeAll(Collections.nCopies(8, () -> attempt(logins, oldToken)))) {
+            for (var result : pool.invokeAll(Collections.nCopies(8, () -> attempt(client, oldToken)))) {
                 check(result.get().equals("east-alice"), "concurrent logins");
             }
             check(lookups.get() == 1, "logins share one key lookup");
 
             for (var invalid : List.of(token(old, "west", "east-web", "nonce", 0),
                     token(old, "east", "west-web", "nonce", 0), token(old, "east", "east-web", "other", 0),
-                    token(old, "east", "east-web", "nonce", -180), "malformed")) {
-                check(attempt(logins, invalid).equals("rejected"), "invalid token");
+                    token(old, "east", "east-web", "nonce", -300), "malformed")) {
+                check(attempt(client, invalid).equals("rejected"), "invalid token");
             }
 
             keys = set(next, old);
-            check(attempt(logins, nextToken).equals("rejected"), "cooldown");
+            check(attempt(client, nextToken).equals("rejected"), "cooldown");
             Thread.sleep(5100);
-            check(attempt(logins, nextToken).equals("east-alice"), "new key after rollover");
-            check(attempt(logins, oldToken).equals("east-alice"), "retiring key during rollover");
+            check(attempt(client, nextToken).equals("east-alice"), "new key after rollover");
+            check(attempt(client, oldToken).equals("east-alice"), "retiring key during rollover");
             check(lookups.get() == 2, "rollover needs one lookup");
 
             keys = null;
-            check(attempt(logins, oldToken).equals("east-alice"), "outage keeps keys");
+            check(attempt(client, oldToken).equals("east-alice"), "outage keeps keys");
             subject = null;
-            check(attempt(logins, oldToken).equals("unavailable"), "outage");
+            check(attempt(client, oldToken).equals("unavailable"), "outage");
             subject = "west-alice";
-            check(attempt(logins, oldToken).equals("rejected"), "foreign subject");
+            check(attempt(client, oldToken).equals("rejected"), "foreign subject");
             subject = "east-alice";
         }
         keys = set(old);
         try (var context = start(Application.class, "authika.realm=west")) {
-            check(attempt(context.getBean(LoginFactory.class), oldToken).equals("rejected"), "realm isolation");
+            check(attempt(context.getBean(Client.class), oldToken).equals("rejected"), "realm isolation");
         }
-        try (var context = start(CustomKeys.class, "authika.realm=east")) {
-            check(context.getBean(KeyCache.class) == CustomKeys.KEYS, "application beans win");
+        try (var context = start(CustomClient.class, "authika.realm=east")) {
+            check(context.getBean(Client.class) == CustomClient.WEST, "application beans win");
         }
-        try (var context = start(CustomLogins.class, "authika.realm=east")) {
-            check(context.getBeansOfType(LoginFactory.class).keySet().equals(Set.of("westLogins")), "custom logins win");
-            var westToken = token(old, "west", "west-web", "nonce", 0);
-            subject = "east-alice";
-            check(attempt(context.getBean(LoginFactory.class), westToken).equals("east-alice"), "custom realm");
+        // The same subject in two realms gives different identities.
+        try (var east = start(Application.class, "authika.realm=east");
+                var west = start(Application.class, "authika.realm=west")) {
+            check(!east.getBean(Client.class).userInfo("access").equals(west.getBean(Client.class).userInfo("access")),
+                "separate identities");
         }
-        boolean refused = false;
-        try (var context = start(CustomKeys.class, "authika.realm=west")) {
-            context.getBean(LoginFactory.class).begin("nonce");
-        } catch (IllegalArgumentException expected) {
-            refused = true;
+        var realm = "http://127.0.0.1:8081/realms/demo";
+        try (var context = start(Application.class, "authika.issuer=" + realm, "authika.audience=web")) {
+            var token = ContractChecks.token(old, realm, "web", "nonce", 0);
+            check(attempt(context.getBean(Client.class), token).equals("east-alice"), "configured issuer");
         }
-        check(refused, "foreign key cache");
+        slow = true;
+        try (var context = start(Application.class, "authika.realm=east", "authika.timeout=100ms")) {
+            long start = System.nanoTime();
+            check(attempt(context.getBean(Client.class), oldToken).equals("unavailable")
+                && System.nanoTime() - start < 1_000_000_000L, "configured timeout");
+        }
+        slow = false;
     }
 
     private static void administration() throws Exception {
@@ -218,7 +226,7 @@ final class SpringChecks {
     private static void configuration() throws Exception {
         forms.clear();
         try (var context = start(Application.class)) {
-            check(context.getBeansOfType(LoginFactory.class).isEmpty(), "inactive without a realm");
+            check(context.getBeansOfType(Client.class).isEmpty(), "inactive without a realm");
         }
         var original = System.err;
         var log = new ByteArrayOutputStream();
@@ -228,7 +236,16 @@ final class SpringChecks {
                     new String[] {"authika.realm=east", "authika.admin-credential=west-admin:" + SECRET},
                     new String[] {"authika.realm=east", "authika.admin-credential=platform:" + SECRET},
                     new String[] {"authika.realm=east", "authika.admin-credential="},
-                    new String[] {"authika.realm=other"}, new String[] {"authika.realm="})) {
+                    new String[] {"authika.realm=other"},
+                    new String[] {"authika.issuer=http://127.0.0.1:8081/east"},
+                    new String[] {"authika.issuer=http://login.example.test", "authika.audience=web"},
+                    new String[] {"authika.issuer=http://127.0.0.1:8081/east", "authika.audience=web", "authika.realm=east"},
+                    new String[] {"authika.issuer=http://127.0.0.1:8081/east", "authika.audience=web",
+                        "authika.admin-credential=east-admin:" + SECRET},
+                    new String[] {"authika.realm=east", "authika.timeout=11s"},
+                    new String[] {"authika.realm=east", "authika.timeout=0s"},
+                    new String[] {"authika.realm=east", "authika.retry-delay=2s",
+                        "authika.admin-credential=east-admin:" + SECRET}, new String[] {"authika.realm="})) {
                 var settings = Arrays.copyOf(properties, properties.length + 1);
                 settings[properties.length] = "debug=true";
                 boolean failed = false;
@@ -238,7 +255,7 @@ final class SpringChecks {
                     failed = true;
                     expected.printStackTrace();
                 }
-                check(failed, "invalid configuration " + properties.length);
+                check(failed, "invalid configuration " + properties[0]);
             }
         } finally {
             System.setErr(original);
