@@ -2,7 +2,6 @@ package io.authika;
 
 import java.net.URI;
 import java.net.URLDecoder;
-import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -11,7 +10,6 @@ import java.time.Duration;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.regex.Pattern;
 
 /**
  * Handles whole sign-ins of one application. Obtain it from {@link Client#signIn(String)}.
@@ -20,7 +18,6 @@ import java.util.regex.Pattern;
  */
 public final class SignIn {
     private static final Duration LIFETIME = Duration.ofMinutes(10);
-    private static final Pattern OPAQUE = Pattern.compile("[A-Za-z0-9_-]{1,256}");
     private static final SecureRandom RANDOM = new SecureRandom();
 
     /**
@@ -39,7 +36,7 @@ public final class SignIn {
 
     private final Client client;
     private final String redirectUri;
-    private final String clientSecret;
+    private final Endpoint endpoint;
     private final String scope;
     private final TransactionStore store;
 
@@ -47,17 +44,17 @@ public final class SignIn {
         this.client = client;
         this.redirectUri = redirect(redirectUri);
         if (scope == null || scope.length() > 256 || !scope.matches("openid( [a-z_]+)*") || store == null
-                || (clientSecret != null && !opaque(clientSecret))) {
+                || (clientSecret != null && !Endpoint.opaque(clientSecret))) {
             throw new IllegalArgumentException("Invalid sign-in options");
         }
-        this.clientSecret = clientSecret;
+        endpoint = new Endpoint(client, clientSecret);
         this.scope = scope;
         this.store = store;
     }
 
     /** Create a sign-in for one browser. */
     public Start start() throws Login.Unavailable {
-        var endpoint = client.endpoint(KeyCache.Endpoints::authorization);
+        var address = client.endpoint(KeyCache.Endpoints::authorization);
         var handle = random();
         var pending = new TransactionStore.Pending(random(), random(), random());
         store.put(handle, pending, LIFETIME);
@@ -70,7 +67,7 @@ public final class SignIn {
         query.put("nonce", pending.nonce());
         query.put("code_challenge_method", "S256");
         query.put("code_challenge", challenge(pending.verifier()));
-        return new Start(endpoint + "?" + encode(query), handle);
+        return new Start(address + "?" + Endpoint.encode(query), handle);
     }
 
     /**
@@ -79,7 +76,7 @@ public final class SignIn {
      */
     public Session finish(String handle, String query) throws Login.Rejected, Login.Unavailable {
         // Consumed before anything else, so that a failed callback cannot be repeated.
-        var pending = opaque(handle) ? store.take(handle) : null;
+        var pending = Endpoint.opaque(handle) ? store.take(handle) : null;
         if (pending == null) throw new Login.Rejected();
         var fields = parse(query);
         var state = required(fields, "state").getBytes(StandardCharsets.UTF_8);
@@ -102,7 +99,7 @@ public final class SignIn {
     public Session resume(Session.Saved saved) throws Login.Rejected {
         if (saved == null || !client.issuer().equals(saved.issuer()) || !client.audience().equals(saved.audience())
                 || saved.subject() == null || saved.subject().isEmpty() || saved.idToken() == null
-                || !opaque(saved.accessToken()) || !opaque(saved.refreshToken())) {
+                || !Endpoint.opaque(saved.accessToken()) || !Endpoint.opaque(saved.refreshToken())) {
             throw new Login.Rejected();
         }
         return new Session(this, new Identity(saved.issuer(), saved.subject()),
@@ -123,43 +120,24 @@ public final class SignIn {
     }
 
     void revoke(String token) throws Login.Rejected, Login.Unavailable {
-        var form = new LinkedHashMap<String, String>();
-        form.put("token", token);
-        post(client.endpoint(KeyCache.Endpoints::revocation), form);
+        endpoint.post(KeyCache.Endpoints::revocation, Map.of("token", token));
     }
 
     String signOutUrl(String idToken, String returnTo) throws Login.Unavailable {
         var query = new LinkedHashMap<String, String>();
         query.put("id_token_hint", idToken);
         if (returnTo != null) query.put("post_logout_redirect_uri", redirect(returnTo));
-        return client.endpoint(KeyCache.Endpoints::endSession) + "?" + encode(query);
+        return client.endpoint(KeyCache.Endpoints::endSession) + "?" + Endpoint.encode(query);
     }
 
     private Tokens exchange(Map<String, String> form) throws Login.Rejected, Login.Unavailable {
-        var answer = Client.object(post(client.endpoint(KeyCache.Endpoints::token), form));
+        var answer = Client.object(endpoint.post(KeyCache.Endpoints::token, form));
         if (answer.get("token_type") instanceof String type && type.equalsIgnoreCase("bearer")
-                && answer.get("access_token") instanceof String access && opaque(access)
-                && answer.get("refresh_token") instanceof String refresh && opaque(refresh)) {
+                && answer.get("access_token") instanceof String access && Endpoint.opaque(access)
+                && answer.get("refresh_token") instanceof String refresh && Endpoint.opaque(refresh)) {
             return new Tokens(access, refresh, answer.get("id_token") instanceof String id ? id : null);
         }
         throw new Login.Rejected();
-    }
-
-    /** Send a form once. A lost answer may have used up the code or token. */
-    private String post(URI endpoint, Map<String, String> form) throws Login.Rejected, Login.Unavailable {
-        String authorization = null;
-        if (clientSecret == null) {
-            form.put("client_id", client.audience());
-        } else {
-            var credential = client.audience() + ":" + clientSecret;
-            authorization = "Basic "
-                + Base64.getEncoder().encodeToString(credential.getBytes(StandardCharsets.UTF_8));
-        }
-        return client.post(endpoint, authorization, encode(form));
-    }
-
-    private static boolean opaque(String value) {
-        return value != null && OPAQUE.matcher(value).matches();
     }
 
     private static String random() {
@@ -193,13 +171,6 @@ public final class SignIn {
             // Reported below.
         }
         throw new IllegalArgumentException("Invalid redirect URI");
-    }
-
-    private static String encode(Map<String, String> fields) {
-        var result = new StringBuilder();
-        fields.forEach((name, value) -> result.append(result.isEmpty() ? "" : "&").append(name).append('=')
-            .append(URLEncoder.encode(value, StandardCharsets.UTF_8)));
-        return result.toString();
     }
 
     /** A repeated parameter becomes empty, which makes a required one invalid. */

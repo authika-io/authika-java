@@ -21,7 +21,8 @@ final class KeyCache {
     private static final Set<String> PRIVATE = Set.of("d", "p", "q", "dp", "dq", "qi", "oth");
 
     /** The endpoints for whole sign-ins are null when the issuer names none below itself. */
-    record Endpoints(URI keys, URI userInfo, URI authorization, URI token, URI revocation, URI endSession) {}
+    record Endpoints(URI keys, URI userInfo, URI authorization, URI token, URI revocation, URI endSession,
+            URI introspection) {}
 
     /** Returns the body of a 200 answer, or null when it is too large. Everything else throws. */
     @FunctionalInterface
@@ -87,7 +88,8 @@ final class KeyCache {
                 endpoints = new Endpoints(required(document.get("jwks_uri")),
                     required(document.get("userinfo_endpoint")), below(document.get("authorization_endpoint")),
                     below(document.get("token_endpoint")), below(document.get("revocation_endpoint")),
-                    below(document.get("end_session_endpoint")));
+                    below(document.get("end_session_endpoint")),
+                    below(document.get("introspection_endpoint")));
                 return endpoints;
             }
         } catch (Exception invalid) {

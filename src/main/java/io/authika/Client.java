@@ -42,6 +42,7 @@ public final class Client {
     private final Transport transport;
     private final Map<String, RSAKey> pinned;
     private final KeyCache cache;
+    private final LongSupplier clock;
 
     /** Look up endpoints and keys at the issuer, with three seconds per request. */
     public Client(String issuer, String audience) {
@@ -68,6 +69,7 @@ public final class Client {
         this.audience = audience;
         this.pinned = pinned;
         this.transport = transport;
+        this.clock = clock;
         cache = new KeyCache(issuer, endpoints, this::lookup, clock);
     }
 
@@ -87,7 +89,7 @@ public final class Client {
             throw new IllegalArgumentException("Invalid issuer");
         }
         var endpoints = new KeyCache.Endpoints(URI.create(issuer + "/keys"), URI.create(issuer + "/userinfo"),
-            URI.create(issuer + "/authorize"), URI.create(issuer + "/token"), URI.create(issuer + "/revoke"), null);
+            URI.create(issuer + "/authorize"), URI.create(issuer + "/token"), URI.create(issuer + "/revoke"), null, null);
         return new Client(issuer, audience, pinned, endpoints, transport, clock);
     }
 
@@ -118,6 +120,16 @@ public final class Client {
         return new SignIn(this, redirectUri, clientSecret, scope, store);
     }
 
+    /** Get access tokens for this machine client. The audience is its client ID. */
+    public ServiceTokens serviceTokens(String clientSecret, String scope) {
+        return new ServiceTokens(this, clientSecret, scope, clock);
+    }
+
+    /** Check access tokens of requests to this API. The audience is its client ID. */
+    public Inspector inspector(String clientSecret) {
+        return new Inspector(this, clientSecret);
+    }
+
     /** Check that an access token still belongs to a live session. */
     public Identity userInfo(String accessToken) throws Login.Rejected, Login.Unavailable {
         if (accessToken == null || !accessToken.matches("[A-Za-z0-9_-]{1,256}")) throw new Login.Rejected();
@@ -137,10 +149,12 @@ public final class Client {
 
     static Map<String, Object> object(String body) throws Login.Rejected {
         try {
-            return JSONObjectUtils.parse(body);
+            var answer = JSONObjectUtils.parse(body);
+            if (answer != null) return answer;
         } catch (Exception invalid) {
-            throw new Login.Rejected();
+            // Reported below.
         }
+        throw new Login.Rejected();
     }
 
     String issuer() {
@@ -208,7 +222,7 @@ public final class Client {
         }
     }
 
-    private static boolean text(String value) {
+    static boolean text(String value) {
         return value != null && !value.isEmpty() && value.length() <= 256;
     }
 

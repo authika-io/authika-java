@@ -111,6 +111,33 @@ on port 8081 with their web clients.
 The snapshot changed: `verify` returned only the subject before, and `Client`
 replaces `KeyCache`, the public `Login` constructors and Spring's `LoginFactory`.
 
+## Machine clients
+
+A service without a person gets its own access tokens, and an API checks the
+tokens of its callers. In both cases the audience is the client ID of your own
+service. So far only the
+[synthetic issuer](https://github.com/authika-io/authika/blob/main/docs/oidc-demo.md)
+offers this, not the sign-in service.
+
+```java
+var tokens = new Client(issuer, "east-service").serviceTokens(clientSecret, "demo.read");
+String accessToken = tokens.get();
+
+var inspector = new Client(issuer, "east-inspector").inspector(apiSecret);
+var caller = inspector.authorize(request.getHeader("Authorization"), "demo.read");
+System.out.println(caller.clientId());
+```
+
+- `get` keeps the token until 30 seconds before it expires, or half of a
+  shorter life. Simultaneous calls share one request. An outage leaves an unexpired token usable, and a
+  failed request is repeated after five seconds at the earliest.
+- `authorize` checks the `Authorization` header and one scope. `inspect` only
+  returns what the issuer says about a token: active, client ID and scopes.
+- `Login.Rejected` means that the token or scope is missing. `Login.Unavailable` means that
+  the issuer gave no clear answer, so grant nothing. Refused credentials of the
+  API itself also count as unavailable.
+- Inspections are never cached, so a revocation counts at once.
+
 ## Spring Boot auto-configuration
 
 The library configures itself in a Spring Boot application when an issuer or a
