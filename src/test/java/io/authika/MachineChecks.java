@@ -70,6 +70,7 @@ final class MachineChecks {
 
     static void run() throws Exception {
         renewal();
+        encoding();
         outage();
         answers();
         inspection();
@@ -103,6 +104,12 @@ final class MachineChecks {
         equal(tokens.get(), "token3");
         issuer.now.addAndGet(SECOND);
         equal(tokens.get(), "token4");
+    }
+
+    private static void encoding() throws Exception {
+        var issuer = new MachineChecks();
+        issuer.client("a+b:c d").serviceTokens(SECRET, "demo.read").get();
+        equal(issuer.authorization, "Basic " + Base64.getEncoder().encodeToString(("a%2Bb%3Ac+d:" + SECRET).getBytes()));
     }
 
     private static void outage() throws Exception {

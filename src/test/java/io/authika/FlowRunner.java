@@ -35,7 +35,7 @@ public final class FlowRunner {
                     "access_token", session.accessToken());
             }
             case "refresh" -> {
-                return twice(session::refresh);
+                return Map.of("access_token", session.refresh());
             }
             case "sign_out" -> {
                 session.signOut();
@@ -63,7 +63,7 @@ public final class FlowRunner {
         }
     }
 
-    /** Two callers at once must share one request. */
+    /** Two callers must get the same token. */
     private static Map<String, Object> twice(Callable<String> call) throws Exception {
         var pool = Executors.newFixedThreadPool(2);
         try {

@@ -29,7 +29,8 @@ final class Endpoint {
         if (secret == null) {
             form.put("client_id", client.audience());
         } else {
-            var credential = client.audience() + ":" + secret;
+            // Form-encoded before joining (RFC 6749 section 2.3.1). Secrets need no encoding.
+            var credential = URLEncoder.encode(client.audience(), StandardCharsets.UTF_8) + ":" + secret;
             authorization = "Basic "
                 + Base64.getEncoder().encodeToString(credential.getBytes(StandardCharsets.UTF_8));
         }
