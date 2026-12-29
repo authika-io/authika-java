@@ -22,8 +22,8 @@ public final class ContractChecks {
 
     /** Answer session checks. The keys are pinned, so there is no other request. */
     private static Client client(String jwks, int status, String body) {
-        return Client.demo(ISS, AUD, KeyCache.parse(jwks), (uri, bearer) -> {
-            if (!uri.toString().equals(ISS + "/userinfo") || !bearer.equals("access")) throw new AssertionError();
+        return Client.demo(ISS, AUD, KeyCache.parse(jwks), (uri, authorization, form) -> {
+            if (!uri.toString().equals(ISS + "/userinfo") || !authorization.equals("Bearer access")) throw new AssertionError();
             if (status == 0) throw new IOException("private");
             return new Http.Reply(status, body);
         }, System::nanoTime);
@@ -102,6 +102,8 @@ public final class ContractChecks {
         }
         System.out.println("Java login contract checks passed");
         CacheChecks.run();
+        FlowChecks.run();
+        MachineChecks.run();
         AdminChecks.run();
         SpringChecks.run();
     }

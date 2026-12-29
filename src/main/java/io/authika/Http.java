@@ -33,9 +33,9 @@ final class Http {
         return value;
     }
 
-    static Reply send(URI endpoint, String bearer, String form, int limit, Duration timeout) throws IOException {
+    static Reply send(URI endpoint, String authorization, String form, int limit, Duration timeout) throws IOException {
         var request = HttpRequest.newBuilder(endpoint);
-        if (bearer != null) request.header("Authorization", "Bearer " + bearer);
+        if (authorization != null) request.header("Authorization", authorization);
         if (form != null) {
             request.header("Content-Type", "application/x-www-form-urlencoded")
                 .POST(HttpRequest.BodyPublishers.ofString(form));

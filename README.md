@@ -18,7 +18,44 @@ repository. Add the following dependency to your application's POM.
 </dependency>
 ```
 
-## Check a sign-in
+## Sign in
+
+```java
+import io.authika.Client;
+
+// Once per realm, for example as a singleton bean. Use trusted configuration.
+var client = new Client("https://login.example.com/realms/demo", "web");
+var signIn = client.signIn("https://app.example.com/callback");
+
+// Login route: remember the handle for this browser and redirect to the URL.
+var started = signIn.start();
+
+// Callback route: pass the handle and the raw query of the request.
+var session = signIn.finish(handle, request.getQueryString());
+System.out.println(session.identity().issuer() + " " + session.identity().subject());
+
+String accessToken = session.refresh();
+session.signOut();
+```
+
+- Keep the handle in an `HttpOnly`, `Secure`, `SameSite=Lax` cookie or in the server-side
+  session. It ties the callback to the browser that started it.
+- `finish` uses up the sign-in, even when it fails. Start again after any error.
+- A failed refresh ends the session, because the issuer may already have used up
+  the token. Simultaneous calls share one request.
+- Save the session on the server after every refresh and protect it like a
+  password. Only one process may refresh it at a time.
+- Sign-out ends local access at once. `Login.Unavailable` then means that the issuer
+  did not confirm it.
+- `signIn(redirectUri, clientSecret, scope, store)` takes a shared store with an
+  atomic `take` when several processes run. The default `MemoryStore` keeps up to
+  10000 pending sign-ins for ten minutes.
+- The client secret is null for a public client. The scope starts with `openid`,
+  the default.
+
+## Check tokens yourself
+
+Use this when other code handles the redirect and the code exchange.
 
 ```java
 import io.authika.Client;
@@ -73,6 +110,33 @@ on port 8081 with their web clients.
 
 The snapshot changed: `verify` returned only the subject before, and `Client`
 replaces `KeyCache`, the public `Login` constructors and Spring's `LoginFactory`.
+
+## Machine clients
+
+A service without a person gets its own access tokens, and an API checks the
+tokens of its callers. In both cases the audience is the client ID of your own
+service. So far only the
+[synthetic issuer](https://github.com/authika-io/authika/blob/main/docs/oidc-demo.md)
+offers this, not the sign-in service.
+
+```java
+var tokens = new Client(issuer, "east-service").serviceTokens(clientSecret, "demo.read");
+String accessToken = tokens.get();
+
+var inspector = new Client(issuer, "east-inspector").inspector(apiSecret);
+var caller = inspector.authorize(request.getHeader("Authorization"), "demo.read");
+System.out.println(caller.clientId());
+```
+
+- `get` keeps the token until 30 seconds before it expires, or half of a
+  shorter life. Simultaneous calls share one request. An outage leaves an unexpired token usable, and a
+  failed request is repeated after five seconds at the earliest.
+- `authorize` checks the `Authorization` header and one scope. `inspect` only
+  returns what the issuer says about a token: active, client ID and scopes.
+- `Login.Rejected` means that the token or scope is missing. `Login.Unavailable` means that
+  the issuer gave no clear answer, so grant nothing. Refused credentials of the
+  API itself also count as unavailable.
+- Inspections are never cached, so a revocation counts at once.
 
 ## Spring Boot auto-configuration
 
@@ -147,7 +211,8 @@ input, UserInfo mismatch, simulated outage and concurrent replay. The checks
 also start Spring Boot applications against fixture servers on loopback ports
 8081 and 8082, which must be free.
 The test-only io.authika.LiveAdmin exercises a running administration example.
-`io.authika.Cases` runs the cases that all backend SDKs share.
+`io.authika.Cases` runs the cases that all backend SDKs share, and
+`io.authika.FlowRunner` whole sign-ins.
 The io.authika.Live adapter accepts one synthetic SDK harness JSON
 object on stdin. After `mvn test` on Linux or macOS run it with the following
 classpath and pipe the fixture directly from the trusted harness.
@@ -156,6 +221,5 @@ classpath and pipe the fixture directly from the trusted harness.
 java -cp "target/classes:target/test-classes:$HOME/.m2/repository/com/nimbusds/nimbus-jose-jwt/10.11.1/nimbus-jose-jwt-10.11.1.jar" io.authika.Live
 ```
 
-Code exchange, durable replay protection across replicas, session management
-and a Spring Security filter are not included. Human security review is
+A Spring Security filter is not included. Human security review is
 required before production use.

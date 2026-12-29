@@ -18,10 +18,10 @@ final class CacheChecks {
     private final AtomicLong now = new AtomicLong(-5);
     private final AtomicInteger fetches = new AtomicInteger();
     private volatile Callable<String> answer;
-    private final Client client = Client.demo(ISS, AUD, null, this::get, now::get);
+    private final Client client = Client.demo(ISS, AUD, null, this::send, now::get);
 
-    private Http.Reply get(URI endpoint, String bearer) throws IOException {
-        if (bearer != null) return new Http.Reply(200, "{\"sub\":\"east-alice\"}");
+    private Http.Reply send(URI endpoint, String authorization, String form) throws IOException {
+        if (authorization != null) return new Http.Reply(200, "{\"sub\":\"east-alice\"}");
         try {
             return new Http.Reply(200, fetch(endpoint));
         } catch (IOException outage) {
